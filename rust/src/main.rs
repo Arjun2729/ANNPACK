@@ -164,6 +164,10 @@ enum Command {
         #[arg(long)]
         experimental_compact_documents: bool,
     },
+    /// Audit the experimental URL root against the complete stored Documents section.
+    AuditCompactDocuments {
+        input: String,
+    },
     /// Verify an experimental compact URL receipt. No implicit v2 fallback.
     VerifyCompactEvidence {
         receipt: PathBuf,
@@ -1558,6 +1562,15 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                 let receipt = engine.receipt_for_passage(&passage_id)?;
                 write_or_print(output.as_deref(), &receipt)?;
             }
+        }
+        Command::AuditCompactDocuments { input } => {
+            let engine = open_engine(&input, None)?;
+            engine.audit_compact_document_commitment()?;
+            print_json(&json!({
+                "verified": true,
+                "artifact_root": engine.reader().root_hex(),
+                "claim": "experimental document URL root matches the stored Documents section",
+            }))?;
         }
         Command::VerifyCompactEvidence {
             receipt,
