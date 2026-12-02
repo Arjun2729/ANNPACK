@@ -47,6 +47,8 @@ fn compact_url_roundtrip_and_legacy_compatibility() {
         "--experimental-compact-documents",
     ]);
     assert_ne!(a["root_hash"], b["root_hash"]);
+    assert!(ok(&["audit-compact-documents", compact])["verified"].as_bool().unwrap());
+    assert!(!run(&["audit-compact-documents", ordinary]).status.success());
     let old = ok(&["search", ordinary, "TOKEN2", "--json"]);
     let new = ok(&["search", compact, "TOKEN2", "--json"]);
     let id = new["results"][0]["passage_id"].as_str().unwrap();
