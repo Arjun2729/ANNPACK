@@ -132,6 +132,15 @@ pub struct VectorInput {
 }
 
 pub fn build_pack(options: &BuildOptions) -> Result<BuildReport> {
+    build_pack_with_document_commitment(options, false)
+}
+
+/// Experimental opt-in commitment for compact document-URL evidence.
+/// Ordinary builds are byte-for-byte unchanged.
+pub fn build_pack_with_document_commitment(
+    options: &BuildOptions,
+    compact_documents: bool,
+) -> Result<BuildReport> {
     validate_build_options(options)?;
     let ingest_options = IngestOptions {
         target_chars: options.target_chars,
@@ -156,7 +165,8 @@ pub fn build_pack(options: &BuildOptions) -> Result<BuildReport> {
         .as_ref()
         .map(|path| read_vector_input(path, &corpus))
         .transpose()?;
-    let (writer, term_count, capabilities) = assemble_pack(options, &corpus, vector_input)?;
+    let (writer, term_count, capabilities) =
+        assemble_pack(options, &corpus, vector_input, compact_documents)?;
     if let Some(parent) = options.output.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -192,7 +202,7 @@ pub fn build_pack_bytes(options: &BuildOptions) -> Result<Vec<u8>> {
         .as_ref()
         .map(|path| read_vector_input(path, &corpus))
         .transpose()?;
-    let (writer, _, _) = assemble_pack(options, &corpus, vector_input)?;
+    let (writer, _, _) = assemble_pack(options, &corpus, vector_input, false)?;
     writer.build_bytes()
 }
 
@@ -214,6 +224,7 @@ fn assemble_pack(
     options: &BuildOptions,
     corpus: &IngestedCorpus,
     vector_input: Option<VectorInput>,
+    compact_documents: bool,
 ) -> Result<(PackWriter, usize, Vec<String>)> {
     let documents = serde_json::to_vec(&corpus.documents)?;
     let (mut passage_index, passage_data, passage_leaves) = encode_passages(corpus)?;
@@ -393,13 +404,24 @@ fn assemble_pack(
         retrieval_profiles,
     };
 
+    let manifest_bytes = if compact_documents {
+        let leaves = crate::evidence::document_url_leaves(&corpus.documents)?;
+        let root = crate::evidence::merkle_root(&leaves).ok_or_else(|| {
+            AnnpackError::InvalidInput("cannot commit an empty document catalogue".into())
+        })?;
+        let mut value = serde_json::to_value(&manifest)?;
+        value["experimental_document_url_root"] = serde_json::Value::String(hex::encode(root));
+        serde_json::to_vec(&value)?
+    } else {
+        serde_json::to_vec(&manifest)?
+    };
     let mut writer = PackWriter::new();
     writer.push(SectionData::required_versioned(
         MANIFEST_SECTION_ID,
         SectionType::Manifest,
         1,
         crate::format::MANIFEST_FORMAT_VERSION,
-        serde_json::to_vec(&manifest)?,
+        manifest_bytes,
     ))?;
     writer.push(SectionData::required_deflate(
         DOCUMENTS_SECTION_ID,
