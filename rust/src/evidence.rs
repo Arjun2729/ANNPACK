@@ -661,6 +661,62 @@ impl CompactUrlReceipt {
     }
 }
 
+/// A lazily built, immutable tree used only by the compact issuer.
+/// O(n) initial construction, O(log n) subsequent path extraction.
+pub(crate) struct CachedEvidenceTree {
+    levels: Vec<Vec<[u8; 32]>>,
+}
+
+impl CachedEvidenceTree {
+    pub(crate) fn new(leaves: Vec<[u8; 32]>) -> Result<Self> {
+        if leaves.is_empty() {
+            return Err(AnnpackError::InvalidInput("empty evidence tree".into()));
+        }
+        let mut levels = vec![leaves];
+        while levels.last().expect("nonempty").len() > 1 {
+            let previous = levels.last().expect("nonempty");
+            let next = previous
+                .chunks(2)
+                .map(|pair| {
+                    if pair.len() == 2 {
+                        node(&pair[0], &pair[1])
+                    } else {
+                        pair[0]
+                    }
+                })
+                .collect();
+            levels.push(next);
+        }
+        Ok(Self { levels })
+    }
+
+    pub(crate) fn root(&self) -> [u8; 32] {
+        self.levels.last().expect("nonempty")[0]
+    }
+
+    pub(crate) fn leaf(&self, index: usize) -> Option<[u8; 32]> {
+        self.levels[0].get(index).copied()
+    }
+
+    pub(crate) fn proof(&self, mut index: usize) -> Result<Vec<ProofStep>> {
+        if index >= self.levels[0].len() {
+            return Err(AnnpackError::InvalidInput("evidence index out of range".into()));
+        }
+        let mut proof = Vec::new();
+        for level in &self.levels[..self.levels.len() - 1] {
+            let sibling = index ^ 1;
+            if sibling < level.len() {
+                proof.push(ProofStep {
+                    sibling: hex::encode(level[sibling]),
+                    sibling_is_left: index % 2 == 1,
+                });
+            }
+            index /= 2;
+        }
+        Ok(proof)
+    }
+}
+
 /// Verify the exact tree shape as well as the hash chain. Odd last nodes are
 /// promoted, not duplicated, just as in the existing passage Merkle tree.
 fn positioned_document_root(
@@ -953,8 +1009,12 @@ mod compact_url_tests {
                 .map(|i| document_url_leaf(&format!("id-{i}"), Some("https://example.test")))
                 .collect();
             let root = merkle_root(&leaves).unwrap();
+            let cached = CachedEvidenceTree::new(leaves.clone()).unwrap();
+            assert_eq!(cached.root(), root);
             for index in 0..count {
                 let proof = merkle_proof(&leaves, index).unwrap();
+                assert_eq!(cached.proof(index).unwrap(), proof);
+                assert_eq!(cached.leaf(index), Some(leaves[index]));
                 assert_eq!(
                     positioned_document_root(&leaves[index], index as u64, count as u64, &proof)
                         .unwrap(),
