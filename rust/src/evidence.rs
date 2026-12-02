@@ -587,7 +587,7 @@ fn decode_committed_section(entry: ReceiptDirectoryEntry, stored: &[u8]) -> Resu
 
 
 const COMPACT_DOCUMENT_SCHEMA: &str = "annpack-experimental-compact-url-v1";
-const DOCUMENT_URL_CONTEXT: &[u8] = b"ANNPACK3-EXPERIMENTAL-DOCUMENT-URL\\0";
+const DOCUMENT_URL_CONTEXT: &[u8] = b"ANNPACK3-EXPERIMENTAL-DOCUMENT-URL\0";
 
 /// Commit only the fields needed to authenticate a citation URL. Length
 /// prefixes and the presence byte prevent ambiguous field boundaries.
@@ -939,5 +939,46 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod compact_url_tests {
+    use super::*;
+
+    #[test]
+    fn document_proof_shape_and_domain() {
+        for count in 1..=65 {
+            let leaves: Vec<_> = (0..count)
+                .map(|i| document_url_leaf(&format!("id-{i}"), Some("https://example.test")))
+                .collect();
+            let root = merkle_root(&leaves).unwrap();
+            for index in 0..count {
+                let proof = merkle_proof(&leaves, index).unwrap();
+                assert_eq!(
+                    positioned_document_root(&leaves[index], index as u64, count as u64, &proof)
+                        .unwrap(),
+                    root
+                );
+                let mut extra = proof.clone();
+                extra.push(ProofStep {
+                    sibling: "00".repeat(32),
+                    sibling_is_left: false,
+                });
+                assert!(positioned_document_root(
+                    &leaves[index], index as u64, count as u64, &extra,
+                ).is_err());
+                if !proof.is_empty() {
+                    let mut wrong = proof.clone();
+                    wrong[0].sibling_is_left = !wrong[0].sibling_is_left;
+                    assert!(positioned_document_root(
+                        &leaves[index], index as u64, count as u64, &wrong,
+                    ).is_err());
+                }
+            }
+        }
+        assert_ne!(document_url_leaf("ab", Some("c")), document_url_leaf("a", Some("bc")));
+        assert_ne!(document_url_leaf("a", None), document_url_leaf("a", Some("")));
+        assert_ne!(document_url_leaf("a", Some("b")), passage_evidence_hash(b"ab"));
     }
 }
