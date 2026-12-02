@@ -993,6 +993,38 @@ impl SearchEngine {
         &self,
         passage_id: &str,
     ) -> Result<crate::evidence::EvidenceReceipt> {
+        self.receipt_with_documents(passage_id, true)
+    }
+
+    /// Explicit experimental compact URL evidence. Rejects legacy packs and
+    /// inconsistent publisher commitments instead of dropping URL verification.
+    pub fn compact_url_receipt_for_passage(
+        &self,
+        passage_id: &str,
+    ) -> Result<crate::evidence::CompactUrlReceipt> {
+        let passage = self.get_passage(passage_id)?;
+        let index = *self.documents_by_id.get(&passage.document_id).ok_or_else(|| {
+            AnnpackError::InvalidFormat("passage references unknown document".into())
+        })?;
+        let document = &self.documents[index];
+        let leaves = crate::evidence::document_url_leaves(&self.documents)?;
+        let proof = crate::evidence::merkle_proof(&leaves, index)?;
+        let mut base = self.receipt_with_documents(passage_id, false)?;
+        let url = base.canonical_url.take().ok_or_else(|| {
+            AnnpackError::InvalidInput("passage has no canonical URL".into())
+        })?;
+        let receipt = crate::evidence::CompactUrlReceipt::create(base, document, index, proof, url)?;
+        if !crate::evidence::verify_compact_url_receipt(&receipt, None)?.verified {
+            return Err(AnnpackError::Integrity("compact URL commitment mismatch".into()));
+        }
+        Ok(receipt)
+    }
+
+    fn receipt_with_documents(
+        &self,
+        passage_id: &str,
+        include_documents: bool,
+    ) -> Result<crate::evidence::EvidenceReceipt> {
         let ordinal = self
             .records
             .ordinal_of(&self.reader, passage_id)?
@@ -1037,7 +1069,13 @@ impl SearchEngine {
             .first_entry(SectionType::Documents)
             .ok_or_else(|| AnnpackError::InvalidFormat("pack has no Documents section".into()))?
             .section_id;
-        let documents_bytes = self.reader.read_stored_section(documents_section_id)?;
+        let documents_bytes = if include_documents {
+            Some(crate::evidence::b64_encode(
+                &self.reader.read_stored_section(documents_section_id)?,
+            ))
+        } else {
+            None
+        };
         let signature = self.first_signature()?;
 
         Ok(crate::evidence::EvidenceReceipt {
@@ -1055,8 +1093,8 @@ impl SearchEngine {
             manifest_bytes_b64: crate::evidence::b64_encode(&manifest_bytes),
             directory_b64: crate::evidence::b64_encode(&directory),
             manifest_section_id: self.reader.header.manifest_section_id,
-            documents_section_id: Some(documents_section_id),
-            documents_bytes_b64: Some(crate::evidence::b64_encode(&documents_bytes)),
+            documents_section_id: include_documents.then_some(documents_section_id),
+            documents_bytes_b64: documents_bytes,
             signature,
         })
     }
