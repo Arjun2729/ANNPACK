@@ -585,6 +585,160 @@ fn decode_committed_section(entry: ReceiptDirectoryEntry, stored: &[u8]) -> Resu
     }
 }
 
+
+const COMPACT_DOCUMENT_SCHEMA: &str = "annpack-experimental-compact-url-v1";
+const DOCUMENT_URL_CONTEXT: &[u8] = b"ANNPACK3-EXPERIMENTAL-DOCUMENT-URL\\0";
+
+/// Commit only the fields needed to authenticate a citation URL. Length
+/// prefixes and the presence byte prevent ambiguous field boundaries.
+fn document_url_leaf(id: &str, url: Option<&str>) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(DOCUMENT_URL_CONTEXT);
+    h.update(&(id.len() as u64).to_le_bytes());
+    h.update(id.as_bytes());
+    match url {
+        Some(url) => {
+            h.update(&[1]);
+            h.update(&(url.len() as u64).to_le_bytes());
+            h.update(url.as_bytes());
+        }
+        None => {
+            h.update(&[0]);
+        }
+    }
+    *h.finalize().as_bytes()
+}
+
+/// Canonical document order is the stored Documents array order.
+pub(crate) fn document_url_leaves(documents: &[crate::model::Document]) -> Result<Vec<[u8; 32]>> {
+    let mut ids = std::collections::HashSet::new();
+    let mut leaves = Vec::with_capacity(documents.len());
+    for doc in documents {
+        if !ids.insert(doc.id.as_str()) {
+            return Err(AnnpackError::InvalidFormat(
+                "compact URL commitment has duplicate document IDs".into(),
+            ));
+        }
+        leaves.push(document_url_leaf(&doc.id, doc.url.as_deref()));
+    }
+    Ok(leaves)
+}
+
+/// Deliberately a distinct envelope, not a v2 receipt with unauthenticated
+/// additional fields. The v2 base carries no URL claim and no Documents bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactUrlReceipt {
+    pub schema: String,
+    pub base: EvidenceReceipt,
+    pub document_id: String,
+    pub document_url: String,
+    pub document_index: u64,
+    pub document_proof: Vec<ProofStep>,
+    pub canonical_url: String,
+}
+
+impl CompactUrlReceipt {
+    pub(crate) fn create(
+        base: EvidenceReceipt,
+        document: &crate::model::Document,
+        document_index: usize,
+        document_proof: Vec<ProofStep>,
+        canonical_url: String,
+    ) -> Result<Self> {
+        let document_url = document.url.clone().ok_or_else(|| {
+            AnnpackError::InvalidInput("compact URL receipt requires a document URL".into())
+        })?;
+        Ok(Self {
+            schema: COMPACT_DOCUMENT_SCHEMA.into(),
+            base,
+            document_id: document.id.clone(),
+            document_url,
+            document_index: document_index as u64,
+            document_proof,
+            canonical_url,
+        })
+    }
+}
+
+/// Verify the exact tree shape as well as the hash chain. Odd last nodes are
+/// promoted, not duplicated, just as in the existing passage Merkle tree.
+fn positioned_document_root(
+    leaf: &[u8; 32],
+    mut index: u64,
+    mut count: u64,
+    proof: &[ProofStep],
+) -> Result<[u8; 32]> {
+    if count == 0 || index >= count || proof.len() > 64 {
+        return Err(AnnpackError::InvalidFormat("invalid document proof shape".into()));
+    }
+    let mut steps = proof.iter();
+    let mut current = *leaf;
+    while count > 1 {
+        let left = index % 2 == 1;
+        if left || index + 1 < count {
+            let step = steps.next().ok_or_else(|| {
+                AnnpackError::InvalidFormat("document proof too short".into())
+            })?;
+            if step.sibling_is_left != left {
+                return Err(AnnpackError::InvalidFormat("document proof direction mismatch".into()));
+            }
+            let sibling = decode_hash(&step.sibling, "document proof sibling")?;
+            current = if left { node(&sibling, &current) } else { node(&current, &sibling) };
+        }
+        index /= 2;
+        count = count.div_ceil(2);
+    }
+    if steps.next().is_some() {
+        return Err(AnnpackError::InvalidFormat("document proof has extra steps".into()));
+    }
+    Ok(current)
+}
+
+/// Integrity and publisher identity remain separate as in v2. The authenticated
+/// manifest must explicitly carry the experimental root; no fallback.
+pub fn verify_compact_url_receipt(
+    receipt: &CompactUrlReceipt,
+    trusted_public_key: Option<&str>,
+) -> Result<ReceiptVerification> {
+    if receipt.schema != COMPACT_DOCUMENT_SCHEMA
+        || receipt.base.canonical_url.is_some()
+        || receipt.base.documents_section_id.is_some()
+        || receipt.base.documents_bytes_b64.is_some()
+        || receipt.document_proof.len() > 64
+    {
+        return Err(AnnpackError::InvalidFormat("invalid compact URL envelope".into()));
+    }
+    let mut report = verify_receipt(&receipt.base, trusted_public_key)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&b64_decode_limited(
+        &receipt.base.manifest_bytes_b64, "manifest bytes", MAX_RECEIPT_JSON_BYTES,
+    )?)?;
+    let record: serde_json::Value = serde_json::from_slice(&b64_decode_limited(
+        &receipt.base.passage_record_b64, "passage record", MAX_RECEIPT_JSON_BYTES,
+    )?)?;
+    let root = manifest.get("experimental_document_url_root").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| AnnpackError::Unsupported("pack has no compact URL commitment".into()))?;
+    let count = manifest.get("document_count").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| AnnpackError::InvalidFormat("missing document count".into()))?;
+    let computed = positioned_document_root(
+        &document_url_leaf(&receipt.document_id, Some(&receipt.document_url)),
+        receipt.document_index,
+        count,
+        &receipt.document_proof,
+    )?;
+    report.canonical_url_matches = computed == decode_hash(root, "document URL root")?
+        && record.get("document_id").and_then(serde_json::Value::as_str) == Some(receipt.document_id.as_str())
+        && compose_canonical_url(
+            Some(&receipt.document_url),
+            record.get("anchor").and_then(serde_json::Value::as_str),
+        ).as_deref() == Some(receipt.canonical_url.as_str());
+    if !report.canonical_url_matches {
+        report.issues.push("compact document proof does not authenticate the citation URL".into());
+    }
+    report.verified &= report.canonical_url_matches;
+    Ok(report)
+}
+
 fn compose_canonical_url(base: Option<&str>, anchor: Option<&str>) -> Option<String> {
     let base = base?;
     match anchor {
