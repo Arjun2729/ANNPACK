@@ -1,7 +1,10 @@
 """The span is bound to the one response actually returned."""
+import sys
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
+sys.path.insert(0, str(Path(__file__).parents[1]))
 from annpack import Client
 
 
