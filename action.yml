@@ -45,9 +45,9 @@ inputs:
     required: false
     default: ''
   annpack-version:
-    description: Release tag of the annpack CLI to use.
+    description: Release tag of the annpack CLI to use. Use latest explicitly to opt out of version pinning.
     required: false
-    default: latest
+    default: v0.8.0
 
 outputs:
   artifact:
@@ -70,6 +70,7 @@ runs:
       env:
         REPO: ${{ github.action_repository || 'Arjun2729/ANNPACK' }}
         WANTED: ${{ inputs.annpack-version }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         case "$RUNNER_OS-$RUNNER_ARCH" in
@@ -83,10 +84,32 @@ runs:
         else
           URL="https://github.com/$REPO/releases/download/$WANTED/annpack-$TARGET.tar.gz"
         fi
-        mkdir -p "$RUNNER_TEMP/annpack-bin"
-        curl -fsSL --retry 3 "$URL" | tar -xz -C "$RUNNER_TEMP/annpack-bin"
-        chmod +x "$RUNNER_TEMP/annpack-bin/annpack"
-        echo "$RUNNER_TEMP/annpack-bin" >> "$GITHUB_PATH"
+        # Verify before extracting or executing. The checksum detects transfer
+        # damage; the attestation authenticates the release workflow's subject.
+        # A missing attestation is an error, never an implicit downgrade.
+        WORK=$(mktemp -d "$RUNNER_TEMP/annpack-install.XXXXXX")
+        trap 'rm -rf "$WORK"' EXIT
+        ARCHIVE="annpack-$TARGET.tar.gz"
+        curl -fsSL --retry 3 "$URL" -o "$WORK/$ARCHIVE"
+        curl -fsSL --retry 3 "$URL.sha256" -o "$WORK/$ARCHIVE.sha256"
+        (
+          cd "$WORK"
+          # Check exactly the expected archive; never trust a filename supplied
+          # by the downloaded checksum file.
+          EXPECTED=$(awk 'NR==1 {print $1}' "$ARCHIVE.sha256")
+          [[ "$EXPECTED" =~ ^[a-fA-F0-9]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" | shasum -a 256 -c -
+        )
+        gh attestation verify "$WORK/$ARCHIVE" --repo "$REPO" \
+          --signer-workflow "$REPO/.github/workflows/release.yml"
+        INSTALL=$(mktemp -d "$RUNNER_TEMP/annpack-bin.XXXXXX")
+        tar -xzf "$WORK/$ARCHIVE" -C "$INSTALL" annpack
+        chmod +x "$INSTALL/annpack"
+        if [ "$WANTED" != "latest" ]; then
+          REPORTED=$("$INSTALL/annpack" --version | awk '{print $2}')
+          [ "$REPORTED" = "${WANTED#v}" ]
+        fi
+        echo "$INSTALL" >> "$GITHUB_PATH"
 
     - name: Build the artifact
       id: build
@@ -138,10 +161,12 @@ runs:
         # Written to a file rather than passed as an argument: process arguments
         # are visible to every other process on the runner.
         umask 077
-        printf '%s' "$SIGNING_KEY" > "$RUNNER_TEMP/signing.key"
-        annpack sign "$OUTPUT" --output "$OUTPUT.signed" --key "$RUNNER_TEMP/signing.key"
+        KEY_FILE=$(mktemp "$RUNNER_TEMP/annpack-signing.XXXXXX")
+        trap 'rm -f "$KEY_FILE"' EXIT
+        printf '%s' "$SIGNING_KEY" > "$KEY_FILE"
+        unset SIGNING_KEY
+        annpack sign "$OUTPUT" --output "$OUTPUT.signed" --key "$KEY_FILE"
         mv "$OUTPUT.signed" "$OUTPUT"
-        rm -f "$RUNNER_TEMP/signing.key"
 
     - name: Verify what was produced
       shell: bash
