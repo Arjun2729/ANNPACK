@@ -207,6 +207,42 @@ class Client:
             command.extend(["--otel-receipt-uri", receipt_uri_template])
         return self._json(*command)
 
+    def search_with_span(
+        self,
+        pack: str | os.PathLike[str],
+        query: str,
+        span: Any,
+        **search_options: Any,
+    ) -> dict[str, Any]:
+        """Attach evidence coordinates to an existing OpenTelemetry span.
+
+        Trace the exact response returned to the application, not a second
+        retrieval. The host owns its tracer/exporter and disclosure policy.
+        Query and passage plaintext are deliberately never emitted here.
+        """
+        response = self.search(pack, query, **search_options)
+        identity = response["pack"]
+        hits = response["results"]
+        attributes = {
+            "annpack.root": identity["root_hash"],
+            "annpack.pack": f"{identity['name']}@{identity['version']}",
+            "annpack.publisher.status": identity["publisher"]["status"],
+            "annpack.publisher.identity_trusted": identity["publisher"]["identity_trusted"],
+            "annpack.passage_ids": [hit["passage_id"] for hit in hits],
+            "annpack.passage_hashes": [hit["citation"]["passage_hash"] for hit in hits],
+        }
+        if identity.get("source_revision") is not None:
+            attributes["annpack.source_revision"] = identity["source_revision"]
+        span.set_attributes(attributes)
+        for hit in hits:
+            span.add_event("annpack.passage", attributes={
+                "annpack.root": identity["root_hash"],
+                "annpack.passage_id": hit["passage_id"],
+                "annpack.passage_hash": hit["citation"]["passage_hash"],
+                "annpack.rank": hit["rank"],
+            })
+        return response
+
     def mcp_command(self, pack: str | os.PathLike[str]) -> list[str]:
         return [self.binary, "mcp", str(pack)]
 
