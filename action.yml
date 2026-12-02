@@ -80,10 +80,12 @@ runs:
           *) echo "::error::no prebuilt annpack for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         if [ "$WANTED" = "latest" ]; then
-          URL="https://github.com/$REPO/releases/latest/download/annpack-$TARGET.tar.gz"
-        else
-          URL="https://github.com/$REPO/releases/download/$WANTED/annpack-$TARGET.tar.gz"
+          WANTED=$(gh release view --repo "$REPO" --json tagName --jq .tagName)
         fi
+        [[ "$WANTED" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+        SOURCE_SHA=$(gh api "repos/$REPO/commits/$WANTED" --jq .sha)
+        [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
+        URL="https://github.com/$REPO/releases/download/$WANTED/annpack-$TARGET.tar.gz"
         # Verify before extracting or executing. The checksum detects transfer
         # damage; the attestation authenticates the release workflow's subject.
         # A missing attestation is an error, never an implicit downgrade.
@@ -101,14 +103,13 @@ runs:
           printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" | shasum -a 256 -c -
         )
         gh attestation verify "$WORK/$ARCHIVE" --repo "$REPO" \
-          --signer-workflow "$REPO/.github/workflows/release.yml"
+          --signer-workflow "$REPO/.github/workflows/release.yml" \
+          --source-digest "$SOURCE_SHA"
         INSTALL=$(mktemp -d "$RUNNER_TEMP/annpack-bin.XXXXXX")
         tar -xzf "$WORK/$ARCHIVE" -C "$INSTALL" annpack
         chmod +x "$INSTALL/annpack"
-        if [ "$WANTED" != "latest" ]; then
-          REPORTED=$("$INSTALL/annpack" --version | awk '{print $2}')
-          [ "$REPORTED" = "${WANTED#v}" ]
-        fi
+        REPORTED=$("$INSTALL/annpack" --version | awk '{print $2}')
+        [ "$REPORTED" = "${WANTED#v}" ]
         echo "$INSTALL" >> "$GITHUB_PATH"
 
     - name: Build the artifact
