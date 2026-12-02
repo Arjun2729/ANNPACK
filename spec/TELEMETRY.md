@@ -86,3 +86,20 @@ these attributes to its application trace:
 
 These values locate and correlate evidence; they are not the evidence store.
 Query, prompt, passage, and output plaintext MUST NOT be emitted by default.
+
+## Host-side Python integration
+
+```python
+from annpack import Client
+from opentelemetry import trace
+
+client = Client()
+tracer = trace.get_tracer("my-agent")
+with tracer.start_as_current_span("knowledge retrieval") as span:
+    result = client.search_with_span("knowledge.annpack", "AP-104", span, mode="lexical")
+    # Consume this very response; there is no second retrieval for telemetry.
+```
+
+Configure the OpenTelemetry SDK/exporter in the host application. The helper
+uses the existing namespaced schema, adds no exporter dependency, and emits no
+query or passage plaintext. It is not proof of actual model consumption.
