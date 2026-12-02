@@ -59,6 +59,16 @@ def verify_lock(lock_path, binary):
                    "--expect-publisher", item["publisher"],
                    "--expect-corpus", item["corpus"],
                    "--expect-channel", item["channel"]]
+        # The native CLI treats a missing retained-state file as first
+        # contact. That is not acceptable for this preflight.
+        state_path = (lock_path.parent / item["retained_state"]).resolve()
+        prior = json.loads(state_path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+        if (any(prior.get(key) != item[key] for key in ("publisher", "corpus", "channel"))
+                or type(prior.get("highest_sequence")) is not int
+                or prior["highest_sequence"] < 0
+                or not re.fullmatch("[0-9a-f]{64}", str(prior.get("statement_digest", "")))):
+            raise ValueError(f"{item['name']}: invalid retained state or scope")
+        state_digest = digest_file(state_path)
         for field, flag in (("trust_root", "--trust-root"),
                             ("channel_state", "--channel-state"),
                             ("retained_state", "--retained-state")):
@@ -68,7 +78,8 @@ def verify_lock(lock_path, binary):
         if (report.get("integrity_verified") is not True
                 or report.get("root_hash") != item["root"]
                 or report.get("policy", {}).get("permitted") is not True
-                or digest_file(path) != item["sha256"]):
+                or digest_file(path) != item["sha256"]
+                or digest_file(state_path) != state_digest):
             raise ValueError(f"{item['name']}: verification or identity failed")
         verified.append({"name": item["name"], "root": item["root"],
                          "sha256": item["sha256"]})
