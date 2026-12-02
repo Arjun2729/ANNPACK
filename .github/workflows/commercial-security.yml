@@ -1,0 +1,62 @@
+name: commercial-security
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'commercial/**']
+  workflow_dispatch:
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        with:
+          toolchain: "1.98.0"
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit --deny warnings
+
+  short-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772
+        with:
+          toolchain: nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Exercise parser paths past the root gate
+        working-directory: fuzz
+        run: |
+          cargo +nightly fuzz run open_consistent_pack -- -max_total_time=45
+          cargo +nightly fuzz run search_query -- -max_total_time=45
+          cargo +nightly fuzz run inspect_delta -- -max_total_time=45
+      - name: Preserve minimized failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: short-fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
+  release-install:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: ./
+        with:
+          source: fixtures/docs-v1
+          output: ${{ runner.temp }}/commercial-smoke.annpack
+          name: commercial-smoke
+          version: 1.0.0
+          annpack-version: v0.8.0
+      - run: annpack verify "$RUNNER_TEMP/commercial-smoke.annpack"
