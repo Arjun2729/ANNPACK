@@ -113,6 +113,13 @@ enum Command {
         vector_profile: Option<String>,
         #[arg(long, default_value_t = 4)]
         vector_probes: usize,
+        /// Maximum candidates retained from each retrieval mode before fusion.
+        #[arg(long, default_value_t = 50)]
+        candidate_depth: usize,
+        #[arg(long, default_value_t = 1.0)]
+        lexical_weight: f64,
+        #[arg(long, default_value_t = 1.0)]
+        vector_weight: f64,
         /// ANN-7 expansion overlay weight (0.0 = no effect, reproduces Core).
         #[arg(long, default_value_t = 0.0)]
         expansion_weight: f64,
@@ -139,6 +146,42 @@ enum Command {
         /// location, so `annpack.receipt_uri` is emitted only when it is given.
         #[arg(long, requires = "otel")]
         otel_receipt_uri: Option<String>,
+    },
+    /// Recompute an untrusted SearchResponse against a locally pinned pack.
+    VerifySearch {
+        input: PathBuf,
+        response: PathBuf,
+        query: String,
+        /// Release root pinned by the consumer through an independent channel.
+        #[arg(long)]
+        pinned_root: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long, value_enum, default_value_t = CliSearchMode::Lexical)]
+        mode: CliSearchMode,
+        #[arg(long)]
+        query_vector: Option<PathBuf>,
+        #[arg(long)]
+        vector_profile: Option<String>,
+        #[arg(long, default_value_t = 4)]
+        vector_probes: usize,
+        #[arg(long, default_value_t = 50)]
+        candidate_depth: usize,
+        #[arg(long, default_value_t = 1.0)]
+        lexical_weight: f64,
+        #[arg(long, default_value_t = 1.0)]
+        vector_weight: f64,
+        #[arg(long, default_value_t = 0.0)]
+        expansion_weight: f64,
+        #[arg(long, default_value_t = 0.0)]
+        splade_weight: f64,
+        /// ANN-10 profile id, "auto", or "lexical".
+        #[arg(long)]
+        profile: Option<String>,
+        #[arg(long)]
+        public_key: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Tokenize text with the normative Core tokenizer (FORMAT-v3 §6.1).
     ///
@@ -1467,6 +1510,9 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             query_vector,
             vector_profile,
             vector_probes,
+            candidate_depth,
+            lexical_weight,
+            vector_weight,
             expansion_weight,
             splade_weight,
             profile,
@@ -1491,6 +1537,9 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                     query_vector,
                     vector_profile,
                     vector_probes,
+                    candidate_depth,
+                    lexical_weight,
+                    vector_weight,
                     expansion_weight,
                     splade_weight,
                     profile,
@@ -1521,6 +1570,69 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                     }
                     println!("   {}", hit.text.replace('\n', " "));
                 }
+            }
+        }
+        Command::VerifySearch {
+            input,
+            response,
+            query,
+            pinned_root,
+            limit,
+            mode,
+            query_vector,
+            vector_profile,
+            vector_probes,
+            candidate_depth,
+            lexical_weight,
+            vector_weight,
+            expansion_weight,
+            splade_weight,
+            profile,
+            public_key,
+            json,
+        } => {
+            let engine = SearchEngine::open_path_with_trusted_key(input, public_key.as_deref())?;
+            let response: annpack::search::SearchResponse =
+                serde_json::from_slice(&fs::read(response)?)?;
+            let query_vector = query_vector.map(read_query_vector).transpose()?;
+            let profile = match profile.as_deref() {
+                None | Some("lexical") => ProfileRequest::Lexical,
+                Some("auto") => ProfileRequest::Auto,
+                Some(id) => ProfileRequest::Named(id.to_string()),
+            };
+            engine.verify_search_response(
+                &response,
+                &query,
+                &SearchOptions {
+                    limit,
+                    mode: mode.into(),
+                    query_vector,
+                    vector_profile,
+                    candidate_depth,
+                    lexical_weight,
+                    vector_weight,
+                    vector_probes,
+                    expansion_weight,
+                    splade_weight,
+                    profile,
+                    ..SearchOptions::default()
+                },
+                &pinned_root,
+            )?;
+            let report = json!({
+                "status": "verified",
+                "pack_root": pinned_root,
+                "query": query,
+                "results": response.results.len()
+            });
+            if json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "VERIFIED exact ranking for {} result(s) against {}",
+                    response.results.len(),
+                    pinned_root
+                );
             }
         }
         Command::Tokenize { text } => {

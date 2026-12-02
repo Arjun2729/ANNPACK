@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
@@ -350,6 +350,7 @@ pub struct SearchEngine {
     conformance: ConformanceReport,
     publisher: PublisherEvidence,
     passage_block_cache: Mutex<HashMap<u32, Arc<Vec<u8>>>>,
+    audit_result: OnceLock<std::result::Result<(), String>>,
 }
 
 /// How a pack's term table and posting stream are reached.
@@ -727,7 +728,122 @@ impl SearchEngine {
             conformance,
             publisher,
             passage_block_cache: Mutex::new(HashMap::new()),
+            audit_result: OnceLock::new(),
         })
+    }
+
+    /// Search every lexical posting and every IVF list, establishing the exact
+    /// top-k ranking for the scoring profile in this pack. This is intentionally
+    /// a full-scan baseline: IVF pruning is disabled by probing all lists, and
+    /// candidate truncation is disabled before hybrid fusion.
+    ///
+    /// Exactness is relative to the committed vector values and the selected
+    /// runtime scoring profile. It does not establish semantic relevance of the
+    /// original floating-point embeddings or completeness of the publisher's
+    /// source corpus.
+    pub fn search_exhaustive(
+        &self,
+        query: &str,
+        options: &SearchOptions,
+    ) -> Result<SearchResponse> {
+        let mut exact = options.clone();
+        exact.candidate_depth = self.records.len().max(options.limit);
+        // ANN-1's current IVF writer is capped at 256 lists. The reader clamps
+        // probes to the actual list count, so 1024 covers every valid index and
+        // remains within the request bound checked by vector_candidates.
+        exact.vector_probes = 1_024;
+        self.search(query, &exact)
+    }
+
+    /// Independently check an untrusted response using this locally opened,
+    /// audited pack. `pinned_root` must be obtained through the consumer's own
+    /// release-pin channel. Both the response and this reader must match it.
+    ///
+    /// The verifier recomputes all lexical and vector candidates before fusion;
+    /// it does not rely on the server's candidate set, score claims, or ordering.
+    pub fn verify_search_response(
+        &self,
+        response: &SearchResponse,
+        query: &str,
+        options: &SearchOptions,
+        pinned_root: &str,
+    ) -> Result<()> {
+        // The client's audited index must be internally consistent, not merely
+        // parseable through the ranges touched by this one query.
+        match self.audit_result.get_or_init(|| {
+            self.reader
+                .verify_all()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => {}
+            Err(message) => {
+                return Err(AnnpackError::Integrity(format!(
+                    "pinned index failed full audit: {message}"
+                )));
+            }
+        }
+        let local_root = self.reader.root_hex();
+        if local_root != pinned_root {
+            return Err(AnnpackError::Integrity(
+                "local audited pack does not match the pinned release root".into(),
+            ));
+        }
+        if response.pack.root_hash != pinned_root || response.query != query {
+            return Err(AnnpackError::Integrity(
+                "retrieval response is bound to a different release or query".into(),
+            ));
+        }
+        let expected = self.search_exhaustive(query, options)?;
+        if response.requested_mode != expected.requested_mode
+            || response.effective_mode != expected.effective_mode
+            || response.results.len() != expected.results.len()
+            || response.pack.name != expected.pack.name
+            || response.pack.version != expected.pack.version
+            || response.pack.source_revision != expected.pack.source_revision
+            || response.pack.conformance != expected.pack.conformance
+            || !same_publisher(&response.pack.publisher, &expected.pack.publisher)
+            || !same_profile_selection(&response.profile_selection, &expected.profile_selection)
+        {
+            return Err(AnnpackError::Integrity(
+                "retrieval response metadata or result count differs from exact ranking".into(),
+            ));
+        }
+        for (claimed, exact) in response.results.iter().zip(&expected.results) {
+            if claimed.rank != exact.rank
+                || claimed.passage_id != exact.passage_id
+                || claimed.document_id != exact.document_id
+                || claimed.score.to_bits() != exact.score.to_bits()
+                || !same_optional_score(claimed.lexical_score, exact.lexical_score)
+                || !same_optional_score(claimed.vector_score, exact.vector_score)
+                || claimed.lexical_rank != exact.lexical_rank
+                || claimed.vector_rank != exact.vector_rank
+                || claimed.title != exact.title
+                || claimed.heading_path != exact.heading_path
+                || claimed.url != exact.url
+                || claimed.source_path != exact.source_path
+                || claimed.text != exact.text
+                || claimed.citation.pack != exact.citation.pack
+                || claimed.citation.pack_root != exact.citation.pack_root
+                || claimed.citation.passage_hash != exact.citation.passage_hash
+                || claimed.citation.canonical_url != exact.citation.canonical_url
+                || claimed.citation.source_revision != exact.citation.source_revision
+                || claimed.evidence.schema != exact.evidence.schema
+                || claimed.evidence.pack != exact.evidence.pack
+                || claimed.evidence.pack_root != exact.evidence.pack_root
+                || claimed.evidence.passage_hash != exact.evidence.passage_hash
+                || claimed.evidence.passage_id != exact.evidence.passage_id
+                || claimed.evidence.canonical_url != exact.evidence.canonical_url
+                || claimed.evidence.source_revision != exact.evidence.source_revision
+                || !same_publisher(&claimed.evidence.publisher, &exact.evidence.publisher)
+            {
+                return Err(AnnpackError::Integrity(format!(
+                    "retrieval response differs from exact ranking at rank {}",
+                    exact.rank
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn reader(&self) -> &PackReader {
@@ -1087,7 +1203,10 @@ impl SearchEngine {
         if terms.is_empty() {
             return Ok((Vec::new(), 0.0));
         }
-        let unique_terms: HashSet<&String> = terms.iter().collect();
+        // Stable term order is required for reproducible f64 accumulation. A
+        // HashSet changes iteration order across engines, which can perturb
+        // BM25 scores by an ulp and make an exact response unverifiable.
+        let unique_terms: BTreeSet<&String> = terms.iter().collect();
         let passage_count = self.dictionary.passage_lengths.len() as f64;
         let average_length = self.dictionary.average_passage_length.max(1.0);
         let mut scores = HashMap::<usize, f64>::new();
@@ -2163,6 +2282,32 @@ fn sort_candidates(candidates: &mut [RankedCandidate]) {
             .unwrap_or(Ordering::Equal)
             .then_with(|| left.ordinal.cmp(&right.ordinal))
     });
+}
+
+fn same_optional_score(left: Option<f64>, right: Option<f64>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.to_bits() == right.to_bits(),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_profile_selection(left: &ProfileSelection, right: &ProfileSelection) -> bool {
+    left.requested == right.requested
+        && left.selected == right.selected
+        && left.selected_kind == right.selected_kind
+        && left.reason == right.reason
+        && left.effective_mode == right.effective_mode
+        && left.effective_expansion_weight.to_bits() == right.effective_expansion_weight.to_bits()
+        && left.effective_splade_weight.to_bits() == right.effective_splade_weight.to_bits()
+        && left.selected_section_ids == right.selected_section_ids
+}
+
+fn same_publisher(left: &PublisherEvidence, right: &PublisherEvidence) -> bool {
+    left.status == right.status
+        && left.key_ids == right.key_ids
+        && left.asserted_identities == right.asserted_identities
+        && left.identity_trusted == right.identity_trusted
 }
 
 /// Fuse lexical and vector candidates into one ranking.

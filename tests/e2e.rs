@@ -499,6 +499,154 @@ fn vector_and_lexical_candidates_fuse() {
 }
 
 #[test]
+fn exhaustive_hybrid_verifier_rejects_omission_ties_and_wrong_release_pin() {
+    let temp = TempDir::new().unwrap();
+    let corpus = ingest_directory(fixture("docs-v1"), &IngestOptions::default()).unwrap();
+    let vectors: Vec<Vec<f32>> = corpus
+        .passages
+        .iter()
+        .enumerate()
+        .map(|(ordinal, _)| match ordinal % 3 {
+            0 => vec![1.0, 0.0, 0.0],
+            1 => vec![0.0, 1.0, 0.0],
+            _ => vec![0.0, 0.0, 1.0],
+        })
+        .collect();
+    let vector_path = temp.path().join("vectors.json");
+    let vector_input = VectorInput {
+        profile: EmbeddingProfile {
+            id: "fixture-v1".into(),
+            model: "deterministic-test-model".into(),
+            revision: "sha256:test".into(),
+            dimensions: 3,
+            dtype: "float32".into(),
+            pooling: "fixture".into(),
+            normalized: true,
+            query_prefix: None,
+            document_prefix: None,
+            runtime: None,
+        },
+        vectors,
+        passage_ids: corpus
+            .passages
+            .iter()
+            .map(|passage| passage.id.clone())
+            .collect(),
+    };
+    fs::write(&vector_path, serde_json::to_vec(&vector_input).unwrap()).unwrap();
+    let mut build = options(
+        fixture("docs-v1"),
+        temp.path().join("verified.annpack"),
+        "1.0.0",
+    );
+    build.vector_input = Some(vector_path);
+    build_pack(&build).unwrap();
+
+    let engine = SearchEngine::open_path(&build.output).unwrap();
+    let options = SearchOptions {
+        limit: 3,
+        mode: SearchMode::Hybrid,
+        query_vector: Some(vec![0.0, 0.0, 0.0]),
+        vector_profile: Some("fixture-v1".into()),
+        candidate_depth: 1,
+        vector_probes: 1,
+        ..SearchOptions::default()
+    };
+    let exact = engine
+        .search_exhaustive("query absent from corpus", &options)
+        .unwrap();
+    let repeated = engine
+        .search_exhaustive("query absent from corpus", &options)
+        .unwrap();
+    assert_eq!(
+        exact
+            .results
+            .iter()
+            .map(|hit| hit.passage_id.as_str())
+            .collect::<Vec<_>>(),
+        repeated
+            .results
+            .iter()
+            .map(|hit| hit.passage_id.as_str())
+            .collect::<Vec<_>>(),
+        "equal vector scores use deterministic passage ordinal tie-breaking"
+    );
+    let pin = exact.pack.root_hash.as_str();
+    engine
+        .verify_search_response(&exact, "query absent from corpus", &options, pin)
+        .unwrap();
+
+    let mut omitted_winner = exact.clone();
+    omitted_winner.results.remove(0);
+    assert!(
+        engine
+            .verify_search_response(&omitted_winner, "query absent from corpus", &options, pin)
+            .is_err()
+    );
+    assert!(
+        engine
+            .verify_search_response(&exact, "query absent from corpus", &options, "00")
+            .is_err()
+    );
+
+    let response_path = temp.path().join("response.json");
+    let query_vector_path = temp.path().join("query-vector.json");
+    fs::write(&response_path, serde_json::to_vec(&exact).unwrap()).unwrap();
+    fs::write(
+        &query_vector_path,
+        serde_json::to_vec(&[0.0_f32, 0.0, 0.0]).unwrap(),
+    )
+    .unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_annpack"))
+        .arg("verify-search")
+        .arg(&build.output)
+        .arg(&response_path)
+        .arg("query absent from corpus")
+        .arg("--pinned-root")
+        .arg(pin)
+        .args([
+            "--mode",
+            "hybrid",
+            "--limit",
+            "3",
+            "--candidate-depth",
+            "1",
+            "--vector-probes",
+            "1",
+            "--vector-profile",
+            "fixture-v1",
+        ])
+        .arg("--query-vector")
+        .arg(&query_vector_path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert!(String::from_utf8_lossy(&cli.stdout).contains("VERIFIED exact ranking"));
+
+    let lexical_options = SearchOptions {
+        mode: SearchMode::Lexical,
+        candidate_depth: 50,
+        ..SearchOptions::default()
+    };
+    let lexical_query = "expired credential support";
+    let provider = SearchEngine::open_path(&build.output).unwrap();
+    let lexical_response = provider.search(lexical_query, &lexical_options).unwrap();
+    let verifier = SearchEngine::open_path(&build.output).unwrap();
+    verifier
+        .verify_search_response(
+            &lexical_response,
+            lexical_query,
+            &lexical_options,
+            &lexical_response.pack.root_hash,
+        )
+        .unwrap();
+}
+
+#[test]
 fn mcp_processes_multiple_requests_and_survives_bad_tool_call() {
     let temp = TempDir::new().unwrap();
     let build = options(fixture("docs-v1"), temp.path().join("mcp.annpack"), "1.0.0");
