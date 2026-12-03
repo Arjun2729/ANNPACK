@@ -237,8 +237,13 @@ the default path.
 
 ## GitHub Action
 
-The action downloads a prebuilt binary, builds, optionally signs, verifies, and
-reports the immutable root. No Rust toolchain is required on the runner.
+The action downloads a pinned prebuilt binary, checks its SHA-256 and GitHub
+build attestation against the selected release commit before executing it,
+builds, optionally signs, verifies, and reports the immutable root. No Rust
+toolchain is required. GitHub CLI authentication and read access to ANNPack's
+public release attestations are required; missing or unverifiable attestations
+fail closed. Explicit `annpack-version: latest` resolves the current release
+tag first and remains opt-in.
 
 > **Prerequisite.** The action resolves its binary from a GitHub release, so a
 > release must exist for the referenced tag before the action can run.
