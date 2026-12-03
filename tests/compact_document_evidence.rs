@@ -38,36 +38,95 @@ fn compact_url_roundtrip_and_legacy_compatibility() {
     let compact = compact.to_str().unwrap();
     let source = source.to_str().unwrap();
     let a = ok(&[
-        "build", source, "--output", ordinary, "--name", "compact-test",
-        "--version", "1", "--base-url", "https://example.test/docs", "--json",
+        "build",
+        source,
+        "--output",
+        ordinary,
+        "--name",
+        "compact-test",
+        "--version",
+        "1",
+        "--base-url",
+        "https://example.test/docs",
+        "--json",
     ]);
     let b = ok(&[
-        "build", source, "--output", compact, "--name", "compact-test",
-        "--version", "1", "--base-url", "https://example.test/docs", "--json",
+        "build",
+        source,
+        "--output",
+        compact,
+        "--name",
+        "compact-test",
+        "--version",
+        "1",
+        "--base-url",
+        "https://example.test/docs",
+        "--json",
         "--experimental-compact-documents",
     ]);
     assert_ne!(a["root_hash"], b["root_hash"]);
-    assert!(ok(&["audit-compact-documents", compact])["verified"].as_bool().unwrap());
+    assert!(
+        ok(&["audit-compact-documents", compact])["verified"]
+            .as_bool()
+            .unwrap()
+    );
     assert!(!run(&["audit-compact-documents", ordinary]).status.success());
     let old = ok(&["search", ordinary, "TOKEN2", "--json"]);
     let new = ok(&["search", compact, "TOKEN2", "--json"]);
     let id = new["results"][0]["passage_id"].as_str().unwrap();
-    assert_eq!(old["results"][0]["passage_id"], new["results"][0]["passage_id"]);
+    assert_eq!(
+        old["results"][0]["passage_id"],
+        new["results"][0]["passage_id"]
+    );
     let full_path = tmp.path().join("full.json");
     let compact_path = tmp.path().join("compact.json");
     let full = full_path.to_str().unwrap();
     let receipt = compact_path.to_str().unwrap();
-    assert!(run(&["receipt", compact, id, "--output", full]).status.success());
-    assert!(ok(&["verify-evidence", full, "--json"])["verified"].as_bool().unwrap());
-    assert!(run(&[
-        "receipt", compact, id, "--output", receipt, "--experimental-compact-documents",
-    ]).status.success());
-    assert!(ok(&["verify-compact-evidence", receipt])["verified"].as_bool().unwrap());
-    assert!(!run(&["verify-evidence", receipt, "--json"]).status.success());
+    assert!(
+        run(&["receipt", compact, id, "--output", full])
+            .status
+            .success()
+    );
+    assert!(
+        ok(&["verify-evidence", full, "--json"])["verified"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        run(&[
+            "receipt",
+            compact,
+            id,
+            "--output",
+            receipt,
+            "--experimental-compact-documents",
+        ])
+        .status
+        .success()
+    );
+    assert!(
+        ok(&["verify-compact-evidence", receipt])["verified"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(
+        !run(&["verify-evidence", receipt, "--json"])
+            .status
+            .success()
+    );
     assert!(!run(&["verify-compact-evidence", full]).status.success());
-    assert!(!run(&[
-        "receipt", ordinary, id, "--output", receipt, "--experimental-compact-documents",
-    ]).status.success());
+    assert!(
+        !run(&[
+            "receipt",
+            ordinary,
+            id,
+            "--output",
+            receipt,
+            "--experimental-compact-documents",
+        ])
+        .status
+        .success()
+    );
     let original: Value = serde_json::from_slice(&std::fs::read(receipt).unwrap()).unwrap();
     assert!(original["base"]["documents_bytes_b64"].is_null());
     assert!(original["base"]["canonical_url"].is_null());
@@ -82,6 +141,9 @@ fn compact_url_roundtrip_and_legacy_compatibility() {
         let mut bad = original.clone();
         bad[field] = replacement;
         std::fs::write(receipt, serde_json::to_vec(&bad).unwrap()).unwrap();
-        assert!(!run(&["verify-compact-evidence", receipt]).status.success(), "{field}");
+        assert!(
+            !run(&["verify-compact-evidence", receipt]).status.success(),
+            "{field}"
+        );
     }
 }
