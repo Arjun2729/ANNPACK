@@ -1544,7 +1544,6 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                     splade_weight,
                     profile,
                     debug,
-                    ..SearchOptions::default()
                 },
             )?;
             if otel {
