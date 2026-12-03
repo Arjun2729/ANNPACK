@@ -165,9 +165,7 @@ enum Command {
         experimental_compact_documents: bool,
     },
     /// Audit the experimental URL root against the complete stored Documents section.
-    AuditCompactDocuments {
-        input: String,
-    },
+    AuditCompactDocuments { input: String },
     /// Verify an experimental compact URL receipt. No implicit v2 fallback.
     VerifyCompactEvidence {
         receipt: PathBuf,
@@ -1304,10 +1302,8 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                 max_chars,
                 input_format: source_format.into(),
             };
-            let report = build_pack_with_document_commitment(
-                &options,
-                experimental_compact_documents,
-            )?;
+            let report =
+                build_pack_with_document_commitment(&options, experimental_compact_documents)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -1577,7 +1573,10 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             trusted_public_key,
         } => {
             if fs::metadata(&receipt)?.len() > annpack::evidence::MAX_RECEIPT_FILE_BYTES {
-                return Err(AnnpackError::InvalidInput("compact receipt exceeds size limit".into()).into());
+                return Err(AnnpackError::InvalidInput(
+                    "compact receipt exceeds size limit".into(),
+                )
+                .into());
             }
             let parsed: annpack::evidence::CompactUrlReceipt =
                 serde_json::from_slice(&fs::read(&receipt)?)?;
@@ -1587,10 +1586,16 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             )?;
             print_json(&report)?;
             if !report.verified {
-                return Err(AnnpackError::Integrity("compact URL receipt failed verification".into()).into());
+                return Err(AnnpackError::Integrity(
+                    "compact URL receipt failed verification".into(),
+                )
+                .into());
             }
-            if trusted_public_key.is_some() && !(report.signature_valid && report.identity_trusted) {
-                return Err(AnnpackError::Signature("trusted receipt signature missing".into()).into());
+            if trusted_public_key.is_some() && !(report.signature_valid && report.identity_trusted)
+            {
+                return Err(
+                    AnnpackError::Signature("trusted receipt signature missing".into()).into(),
+                );
             }
         }
         Command::VerifyEvidence {
