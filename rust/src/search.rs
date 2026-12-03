@@ -350,6 +350,8 @@ pub struct SearchEngine {
     conformance: ConformanceReport,
     publisher: PublisherEvidence,
     passage_block_cache: Mutex<HashMap<u32, Arc<Vec<u8>>>>,
+    compact_document_tree: Mutex<Option<crate::evidence::CachedEvidenceTree>>,
+    compact_passage_tree: Mutex<Option<crate::evidence::CachedEvidenceTree>>,
 }
 
 /// How a pack's term table and posting stream are reached.
@@ -727,6 +729,8 @@ impl SearchEngine {
             conformance,
             publisher,
             passage_block_cache: Mutex::new(HashMap::new()),
+            compact_document_tree: Mutex::new(None),
+            compact_passage_tree: Mutex::new(None),
         })
     }
 
@@ -993,6 +997,87 @@ impl SearchEngine {
         &self,
         passage_id: &str,
     ) -> Result<crate::evidence::EvidenceReceipt> {
+        self.receipt_with_documents(passage_id, true)
+    }
+
+    /// Explicit experimental compact URL evidence. Rejects legacy packs and
+    /// inconsistent publisher commitments instead of dropping URL verification.
+    pub fn compact_url_receipt_for_passage(
+        &self,
+        passage_id: &str,
+    ) -> Result<crate::evidence::CompactUrlReceipt> {
+        let passage = self.get_passage(passage_id)?;
+        let index = *self
+            .documents_by_id
+            .get(&passage.document_id)
+            .ok_or_else(|| {
+                AnnpackError::InvalidFormat("passage references unknown document".into())
+            })?;
+        let document = &self.documents[index];
+        let proof = {
+            let mut cache = self
+                .compact_document_tree
+                .lock()
+                .map_err(|_| AnnpackError::Integrity("document evidence cache poisoned".into()))?;
+            if cache.is_none() {
+                *cache = Some(crate::evidence::CachedEvidenceTree::new(
+                    crate::evidence::document_url_leaves(&self.documents)?,
+                )?);
+            }
+            cache.as_ref().expect("initialized").proof(index)?
+        };
+        let mut base = self.receipt_with_documents(passage_id, false)?;
+        let url = base
+            .canonical_url
+            .take()
+            .ok_or_else(|| AnnpackError::InvalidInput("passage has no canonical URL".into()))?;
+        let receipt =
+            crate::evidence::CompactUrlReceipt::create(base, document, index, proof, url)?;
+        if !crate::evidence::verify_compact_url_receipt(&receipt, None)?.verified {
+            return Err(AnnpackError::Integrity(
+                "compact URL commitment mismatch".into(),
+            ));
+        }
+        Ok(receipt)
+    }
+
+    /// Full-artifact audit: prove the auxiliary URL root agrees with the
+    /// original Documents section. Pack-free verification alone cannot
+    /// establish this relationship against a dishonest publisher.
+    pub fn audit_compact_document_commitment(&self) -> Result<()> {
+        self.reader.verify_all()?;
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &self
+                .reader
+                .read_section(self.reader.header.manifest_section_id)?,
+        )?;
+        let expected = manifest
+            .get("experimental_document_url_root")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                AnnpackError::Unsupported("pack has no compact URL commitment".into())
+            })?;
+        let leaves = crate::evidence::document_url_leaves(&self.documents)?;
+        let root = crate::evidence::merkle_root(&leaves)
+            .ok_or_else(|| AnnpackError::InvalidFormat("empty document catalogue".into()))?;
+        if manifest
+            .get("document_count")
+            .and_then(serde_json::Value::as_u64)
+            != Some(leaves.len() as u64)
+            || expected != hex::encode(root)
+        {
+            return Err(AnnpackError::Integrity(
+                "document URL commitment does not match Documents".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn receipt_with_documents(
+        &self,
+        passage_id: &str,
+        include_documents: bool,
+    ) -> Result<crate::evidence::EvidenceReceipt> {
         let ordinal = self
             .records
             .ordinal_of(&self.reader, passage_id)?
@@ -1001,10 +1086,30 @@ impl SearchEngine {
         let record = serde_json::to_vec(&passage)?;
         let evidence = self.evidence_for_passage(&passage)?;
 
-        let leaves = self.passage_evidence_leaves()?;
-        let root = crate::evidence::merkle_root(&leaves).ok_or_else(|| {
-            AnnpackError::InvalidFormat("pack carries no passages to commit".into())
-        })?;
+        let (root, proof) = if include_documents {
+            let leaves = self.passage_evidence_leaves()?;
+            let root = crate::evidence::merkle_root(&leaves).ok_or_else(|| {
+                AnnpackError::InvalidFormat("pack carries no passages to commit".into())
+            })?;
+            (root, crate::evidence::merkle_proof(&leaves, ordinal)?)
+        } else {
+            let mut cache = self
+                .compact_passage_tree
+                .lock()
+                .map_err(|_| AnnpackError::Integrity("passage evidence cache poisoned".into()))?;
+            if cache.is_none() {
+                *cache = Some(crate::evidence::CachedEvidenceTree::new(
+                    self.passage_evidence_leaves()?,
+                )?);
+            }
+            let tree = cache.as_ref().expect("initialized");
+            if tree.leaf(ordinal) != Some(crate::evidence::passage_evidence_hash(&record)) {
+                return Err(AnnpackError::Integrity(
+                    "passage changed after evidence cache initialization".into(),
+                ));
+            }
+            (tree.root(), tree.proof(ordinal)?)
+        };
         // A pack built before manifest format 2 has no committed logical root.
         // Refuse rather than emit a receipt whose chain cannot close.
         let declared = self
@@ -1023,8 +1128,6 @@ impl SearchEngine {
                 "recomputed passage merkle root does not match the manifest".into(),
             ));
         }
-        let proof = crate::evidence::merkle_proof(&leaves, ordinal)?;
-
         let manifest_bytes = self
             .reader
             .read_section(self.reader.header.manifest_section_id)?;
@@ -1037,7 +1140,13 @@ impl SearchEngine {
             .first_entry(SectionType::Documents)
             .ok_or_else(|| AnnpackError::InvalidFormat("pack has no Documents section".into()))?
             .section_id;
-        let documents_bytes = self.reader.read_stored_section(documents_section_id)?;
+        let documents_bytes = if include_documents {
+            Some(crate::evidence::b64_encode(
+                &self.reader.read_stored_section(documents_section_id)?,
+            ))
+        } else {
+            None
+        };
         let signature = self.first_signature()?;
 
         Ok(crate::evidence::EvidenceReceipt {
@@ -1055,8 +1164,8 @@ impl SearchEngine {
             manifest_bytes_b64: crate::evidence::b64_encode(&manifest_bytes),
             directory_b64: crate::evidence::b64_encode(&directory),
             manifest_section_id: self.reader.header.manifest_section_id,
-            documents_section_id: Some(documents_section_id),
-            documents_bytes_b64: Some(crate::evidence::b64_encode(&documents_bytes)),
+            documents_section_id: include_documents.then_some(documents_section_id),
+            documents_bytes_b64: documents_bytes,
             signature,
         })
     }

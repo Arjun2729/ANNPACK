@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "http")]
 use std::sync::Arc;
 
-use annpack::build::{BuildOptions, build_pack};
+use annpack::build::{BuildOptions, build_pack_with_document_commitment};
 use annpack::conformance::{inspect_conformance, inspect_conformance_with_manifest};
 use annpack::delta::{apply_delta, create_delta, inspect_delta};
 use annpack::discovery::create_discovery;
@@ -160,6 +160,17 @@ enum Command {
         output: Option<PathBuf>,
         #[arg(long)]
         public_key: Option<PathBuf>,
+        /// Issue the experimental compact canonical-URL envelope.
+        #[arg(long)]
+        experimental_compact_documents: bool,
+    },
+    /// Audit the experimental URL root against the complete stored Documents section.
+    AuditCompactDocuments { input: String },
+    /// Verify an experimental compact URL receipt. No implicit v2 fallback.
+    VerifyCompactEvidence {
+        receipt: PathBuf,
+        #[arg(long)]
+        trusted_public_key: Option<String>,
     },
     /// Verify a standalone evidence receipt. Needs no pack and no network.
     ///
@@ -399,6 +410,9 @@ struct BuildCommand {
     max_chars: usize,
     #[arg(long, value_enum, default_value_t = CliInputFormat::Auto)]
     source_format: CliInputFormat,
+    /// Opt in to the experimental compact canonical-URL commitment.
+    #[arg(long)]
+    experimental_compact_documents: bool,
     #[arg(long)]
     json: bool,
 }
@@ -1241,6 +1255,7 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             target_chars,
             max_chars,
             source_format,
+            experimental_compact_documents,
             json,
         }) => {
             // Command line wins over configuration, which wins over nothing at
@@ -1265,7 +1280,7 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             let license = license.or(config.license);
             let redistributable = redistributable.or(config.redistributable);
 
-            let report = build_pack(&BuildOptions {
+            let options = BuildOptions {
                 input,
                 output,
                 name,
@@ -1286,7 +1301,9 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
                 target_chars,
                 max_chars,
                 input_format: source_format.into(),
-            })?;
+            };
+            let report =
+                build_pack_with_document_commitment(&options, experimental_compact_documents)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -1531,10 +1548,55 @@ fn run(cli: Cli) -> std::result::Result<(), CliFailure> {
             passage_id,
             output,
             public_key,
+            experimental_compact_documents,
         } => {
             let engine = open_engine(&input, public_key.as_deref())?;
-            let receipt = engine.receipt_for_passage(&passage_id)?;
-            write_or_print(output.as_deref(), &receipt)?;
+            if experimental_compact_documents {
+                let receipt = engine.compact_url_receipt_for_passage(&passage_id)?;
+                write_or_print(output.as_deref(), &receipt)?;
+            } else {
+                let receipt = engine.receipt_for_passage(&passage_id)?;
+                write_or_print(output.as_deref(), &receipt)?;
+            }
+        }
+        Command::AuditCompactDocuments { input } => {
+            let engine = open_engine(&input, None)?;
+            engine.audit_compact_document_commitment()?;
+            print_json(&json!({
+                "verified": true,
+                "artifact_root": engine.reader().root_hex(),
+                "claim": "experimental document URL root matches the stored Documents section",
+            }))?;
+        }
+        Command::VerifyCompactEvidence {
+            receipt,
+            trusted_public_key,
+        } => {
+            if fs::metadata(&receipt)?.len() > annpack::evidence::MAX_RECEIPT_FILE_BYTES {
+                return Err(AnnpackError::InvalidInput(
+                    "compact receipt exceeds size limit".into(),
+                )
+                .into());
+            }
+            let parsed: annpack::evidence::CompactUrlReceipt =
+                serde_json::from_slice(&fs::read(&receipt)?)?;
+            let report = annpack::evidence::verify_compact_url_receipt(
+                &parsed,
+                trusted_public_key.as_deref(),
+            )?;
+            print_json(&report)?;
+            if !report.verified {
+                return Err(AnnpackError::Integrity(
+                    "compact URL receipt failed verification".into(),
+                )
+                .into());
+            }
+            if trusted_public_key.is_some() && !(report.signature_valid && report.identity_trusted)
+            {
+                return Err(
+                    AnnpackError::Signature("trusted receipt signature missing".into()).into(),
+                );
+            }
         }
         Command::VerifyEvidence {
             receipt,

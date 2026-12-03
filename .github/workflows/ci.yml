@@ -50,6 +50,14 @@ jobs:
         run: node integrations/smoke.mjs
       - name: Aggressive release gates
         run: python3 benches/benchmark.py --enforce
+      - name: Measure experimental compact evidence
+        run: python3 benches/compact_evidence.py --sizes 100 1000 10000 > "$RUNNER_TEMP/compact-evidence.json"
+      - name: Preserve native compact evidence measurements
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compact-evidence-benchmark
+          path: ${{ runner.temp }}/compact-evidence.json
+          if-no-files-found: error
       - name: Crawl-vs-pack range gates
         run: python3 benches/crawl_vs_pack.py --enforce
       - name: Browser runtime must pass the same suite
