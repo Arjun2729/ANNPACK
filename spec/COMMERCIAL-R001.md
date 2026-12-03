@@ -49,6 +49,10 @@ No state is advanced by the preflight; the consumer owns that policy.
 
 ## Release gates
 
+- The [production PQC assurance policy](COMMERCIAL-PQC.md) defines the
+  mandatory gate for any PQC-enabled release. Do not equate a detached
+  post-quantum signature or a migration roadmap with production support.
+
 - Fresh CI, dependency audit, short fuzz and attested install must all pass.
 - Manual release smoke on each advertised platform; verify package registry
   installation and release asset availability before announcing the pilot.
