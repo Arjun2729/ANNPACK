@@ -1,0 +1,32 @@
+{
+  "experiment": "g004-exhaustive-verification-baseline",
+  "recorded_at": "2026-12-03",
+  "pack": "docs/packs/fastapi-docs-0.115.12.annpack",
+  "pack_root": "49a1636457ac9ae0e4755bf232c718ae90cccba27933695f4a704eeddefec8a2",
+  "pack_bytes": 860144,
+  "documents": 141,
+  "passages": 1864,
+  "vector_dimensions": null,
+  "mode": "lexical",
+  "query": "dependency injection request validation",
+  "limit": 10,
+  "candidate_depth": 50,
+  "provider_search_ms": 2.178709,
+  "verifier_open_ms": 12.170250000000001,
+  "first_verification_after_open_ms": 5.5615,
+  "warm_verification_iterations": 25,
+  "warm_verification_p50_ms": 0.113041,
+  "warm_verification_p95_ms": 0.126167,
+  "response_bytes": 21977,
+  "ranking_agreement": true,
+  "os": "Darwin 24.5.0",
+  "architecture": "arm64",
+  "rustc": "1.97.1 (8bab26f4f 2026-07-14)",
+  "profile": "cargo bench (optimized)",
+  "page_cache": "uncontrolled; this is not a cold-disk measurement",
+  "limitations": [
+    "The consumer stores the full pack locally; response_bytes is not a proof-bandwidth comparison.",
+    "The pack contains no vector profile, so this run measures lexical verification only.",
+    "No relevance judgments were used; this measures ranking agreement and latency, not retrieval quality."
+  ]
+}
