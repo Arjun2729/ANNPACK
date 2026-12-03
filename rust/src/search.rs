@@ -1007,14 +1007,18 @@ impl SearchEngine {
         passage_id: &str,
     ) -> Result<crate::evidence::CompactUrlReceipt> {
         let passage = self.get_passage(passage_id)?;
-        let index = *self.documents_by_id.get(&passage.document_id).ok_or_else(|| {
-            AnnpackError::InvalidFormat("passage references unknown document".into())
-        })?;
+        let index = *self
+            .documents_by_id
+            .get(&passage.document_id)
+            .ok_or_else(|| {
+                AnnpackError::InvalidFormat("passage references unknown document".into())
+            })?;
         let document = &self.documents[index];
         let proof = {
-            let mut cache = self.compact_document_tree.lock().map_err(|_| {
-                AnnpackError::Integrity("document evidence cache poisoned".into())
-            })?;
+            let mut cache = self
+                .compact_document_tree
+                .lock()
+                .map_err(|_| AnnpackError::Integrity("document evidence cache poisoned".into()))?;
             if cache.is_none() {
                 *cache = Some(crate::evidence::CachedEvidenceTree::new(
                     crate::evidence::document_url_leaves(&self.documents)?,
@@ -1023,12 +1027,16 @@ impl SearchEngine {
             cache.as_ref().expect("initialized").proof(index)?
         };
         let mut base = self.receipt_with_documents(passage_id, false)?;
-        let url = base.canonical_url.take().ok_or_else(|| {
-            AnnpackError::InvalidInput("passage has no canonical URL".into())
-        })?;
-        let receipt = crate::evidence::CompactUrlReceipt::create(base, document, index, proof, url)?;
+        let url = base
+            .canonical_url
+            .take()
+            .ok_or_else(|| AnnpackError::InvalidInput("passage has no canonical URL".into()))?;
+        let receipt =
+            crate::evidence::CompactUrlReceipt::create(base, document, index, proof, url)?;
         if !crate::evidence::verify_compact_url_receipt(&receipt, None)?.verified {
-            return Err(AnnpackError::Integrity("compact URL commitment mismatch".into()));
+            return Err(AnnpackError::Integrity(
+                "compact URL commitment mismatch".into(),
+            ));
         }
         Ok(receipt)
     }
@@ -1039,20 +1047,28 @@ impl SearchEngine {
     pub fn audit_compact_document_commitment(&self) -> Result<()> {
         self.reader.verify_all()?;
         let manifest: serde_json::Value = serde_json::from_slice(
-            &self.reader.read_section(self.reader.header.manifest_section_id)?,
+            &self
+                .reader
+                .read_section(self.reader.header.manifest_section_id)?,
         )?;
-        let expected = manifest.get("experimental_document_url_root")
+        let expected = manifest
+            .get("experimental_document_url_root")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| AnnpackError::Unsupported("pack has no compact URL commitment".into()))?;
+            .ok_or_else(|| {
+                AnnpackError::Unsupported("pack has no compact URL commitment".into())
+            })?;
         let leaves = crate::evidence::document_url_leaves(&self.documents)?;
-        let root = crate::evidence::merkle_root(&leaves).ok_or_else(|| {
-            AnnpackError::InvalidFormat("empty document catalogue".into())
-        })?;
-        if manifest.get("document_count").and_then(serde_json::Value::as_u64)
+        let root = crate::evidence::merkle_root(&leaves)
+            .ok_or_else(|| AnnpackError::InvalidFormat("empty document catalogue".into()))?;
+        if manifest
+            .get("document_count")
+            .and_then(serde_json::Value::as_u64)
             != Some(leaves.len() as u64)
             || expected != hex::encode(root)
         {
-            return Err(AnnpackError::Integrity("document URL commitment does not match Documents".into()));
+            return Err(AnnpackError::Integrity(
+                "document URL commitment does not match Documents".into(),
+            ));
         }
         Ok(())
     }
@@ -1077,9 +1093,10 @@ impl SearchEngine {
             })?;
             (root, crate::evidence::merkle_proof(&leaves, ordinal)?)
         } else {
-            let mut cache = self.compact_passage_tree.lock().map_err(|_| {
-                AnnpackError::Integrity("passage evidence cache poisoned".into())
-            })?;
+            let mut cache = self
+                .compact_passage_tree
+                .lock()
+                .map_err(|_| AnnpackError::Integrity("passage evidence cache poisoned".into()))?;
             if cache.is_none() {
                 *cache = Some(crate::evidence::CachedEvidenceTree::new(
                     self.passage_evidence_leaves()?,
@@ -1087,7 +1104,9 @@ impl SearchEngine {
             }
             let tree = cache.as_ref().expect("initialized");
             if tree.leaf(ordinal) != Some(crate::evidence::passage_evidence_hash(&record)) {
-                return Err(AnnpackError::Integrity("passage changed after evidence cache initialization".into()));
+                return Err(AnnpackError::Integrity(
+                    "passage changed after evidence cache initialization".into(),
+                ));
             }
             (tree.root(), tree.proof(ordinal)?)
         };
