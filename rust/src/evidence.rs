@@ -585,7 +585,6 @@ fn decode_committed_section(entry: ReceiptDirectoryEntry, stored: &[u8]) -> Resu
     }
 }
 
-
 const COMPACT_DOCUMENT_SCHEMA: &str = "annpack-experimental-compact-url-v1";
 const DOCUMENT_URL_CONTEXT: &[u8] = b"ANNPACK3-EXPERIMENTAL-DOCUMENT-URL\0";
 
@@ -700,7 +699,9 @@ impl CachedEvidenceTree {
 
     pub(crate) fn proof(&self, mut index: usize) -> Result<Vec<ProofStep>> {
         if index >= self.levels[0].len() {
-            return Err(AnnpackError::InvalidInput("evidence index out of range".into()));
+            return Err(AnnpackError::InvalidInput(
+                "evidence index out of range".into(),
+            ));
         }
         let mut proof = Vec::new();
         for level in &self.levels[..self.levels.len() - 1] {
@@ -726,27 +727,37 @@ fn positioned_document_root(
     proof: &[ProofStep],
 ) -> Result<[u8; 32]> {
     if count == 0 || index >= count || proof.len() > 64 {
-        return Err(AnnpackError::InvalidFormat("invalid document proof shape".into()));
+        return Err(AnnpackError::InvalidFormat(
+            "invalid document proof shape".into(),
+        ));
     }
     let mut steps = proof.iter();
     let mut current = *leaf;
     while count > 1 {
         let left = index % 2 == 1;
         if left || index + 1 < count {
-            let step = steps.next().ok_or_else(|| {
-                AnnpackError::InvalidFormat("document proof too short".into())
-            })?;
+            let step = steps
+                .next()
+                .ok_or_else(|| AnnpackError::InvalidFormat("document proof too short".into()))?;
             if step.sibling_is_left != left {
-                return Err(AnnpackError::InvalidFormat("document proof direction mismatch".into()));
+                return Err(AnnpackError::InvalidFormat(
+                    "document proof direction mismatch".into(),
+                ));
             }
             let sibling = decode_hash(&step.sibling, "document proof sibling")?;
-            current = if left { node(&sibling, &current) } else { node(&current, &sibling) };
+            current = if left {
+                node(&sibling, &current)
+            } else {
+                node(&current, &sibling)
+            };
         }
         index /= 2;
         count = count.div_ceil(2);
     }
     if steps.next().is_some() {
-        return Err(AnnpackError::InvalidFormat("document proof has extra steps".into()));
+        return Err(AnnpackError::InvalidFormat(
+            "document proof has extra steps".into(),
+        ));
     }
     Ok(current)
 }
@@ -763,18 +774,28 @@ pub fn verify_compact_url_receipt(
         || receipt.base.documents_bytes_b64.is_some()
         || receipt.document_proof.len() > 64
     {
-        return Err(AnnpackError::InvalidFormat("invalid compact URL envelope".into()));
+        return Err(AnnpackError::InvalidFormat(
+            "invalid compact URL envelope".into(),
+        ));
     }
     let mut report = verify_receipt(&receipt.base, trusted_public_key)?;
     let manifest: serde_json::Value = serde_json::from_slice(&b64_decode_limited(
-        &receipt.base.manifest_bytes_b64, "manifest bytes", MAX_RECEIPT_JSON_BYTES,
+        &receipt.base.manifest_bytes_b64,
+        "manifest bytes",
+        MAX_RECEIPT_JSON_BYTES,
     )?)?;
     let record: serde_json::Value = serde_json::from_slice(&b64_decode_limited(
-        &receipt.base.passage_record_b64, "passage record", MAX_RECEIPT_JSON_BYTES,
+        &receipt.base.passage_record_b64,
+        "passage record",
+        MAX_RECEIPT_JSON_BYTES,
     )?)?;
-    let root = manifest.get("experimental_document_url_root").and_then(serde_json::Value::as_str)
+    let root = manifest
+        .get("experimental_document_url_root")
+        .and_then(serde_json::Value::as_str)
         .ok_or_else(|| AnnpackError::Unsupported("pack has no compact URL commitment".into()))?;
-    let count = manifest.get("document_count").and_then(serde_json::Value::as_u64)
+    let count = manifest
+        .get("document_count")
+        .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| AnnpackError::InvalidFormat("missing document count".into()))?;
     let computed = positioned_document_root(
         &document_url_leaf(&receipt.document_id, Some(&receipt.document_url)),
@@ -783,13 +804,20 @@ pub fn verify_compact_url_receipt(
         &receipt.document_proof,
     )?;
     report.canonical_url_matches = computed == decode_hash(root, "document URL root")?
-        && record.get("document_id").and_then(serde_json::Value::as_str) == Some(receipt.document_id.as_str())
+        && record
+            .get("document_id")
+            .and_then(serde_json::Value::as_str)
+            == Some(receipt.document_id.as_str())
         && compose_canonical_url(
             Some(&receipt.document_url),
             record.get("anchor").and_then(serde_json::Value::as_str),
-        ).as_deref() == Some(receipt.canonical_url.as_str());
+        )
+        .as_deref()
+            == Some(receipt.canonical_url.as_str());
     if !report.canonical_url_matches {
-        report.issues.push("compact document proof does not authenticate the citation URL".into());
+        report
+            .issues
+            .push("compact document proof does not authenticate the citation URL".into());
     }
     report.verified &= report.canonical_url_matches;
     Ok(report)
@@ -1025,20 +1053,36 @@ mod compact_url_tests {
                     sibling: "00".repeat(32),
                     sibling_is_left: false,
                 });
-                assert!(positioned_document_root(
-                    &leaves[index], index as u64, count as u64, &extra,
-                ).is_err());
+                assert!(
+                    positioned_document_root(&leaves[index], index as u64, count as u64, &extra,)
+                        .is_err()
+                );
                 if !proof.is_empty() {
                     let mut wrong = proof.clone();
                     wrong[0].sibling_is_left = !wrong[0].sibling_is_left;
-                    assert!(positioned_document_root(
-                        &leaves[index], index as u64, count as u64, &wrong,
-                    ).is_err());
+                    assert!(
+                        positioned_document_root(
+                            &leaves[index],
+                            index as u64,
+                            count as u64,
+                            &wrong,
+                        )
+                        .is_err()
+                    );
                 }
             }
         }
-        assert_ne!(document_url_leaf("ab", Some("c")), document_url_leaf("a", Some("bc")));
-        assert_ne!(document_url_leaf("a", None), document_url_leaf("a", Some("")));
-        assert_ne!(document_url_leaf("a", Some("b")), passage_evidence_hash(b"ab"));
+        assert_ne!(
+            document_url_leaf("ab", Some("c")),
+            document_url_leaf("a", Some("bc"))
+        );
+        assert_ne!(
+            document_url_leaf("a", None),
+            document_url_leaf("a", Some(""))
+        );
+        assert_ne!(
+            document_url_leaf("a", Some("b")),
+            passage_evidence_hash(b"ab")
+        );
     }
 }
